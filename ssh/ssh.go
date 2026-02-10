@@ -95,12 +95,16 @@ func (s *Server) handleConn(nConn net.Conn, config *ssh.ServerConfig) {
 	// Handle channels
 	for newChannel := range chans {
 		if newChannel.ChannelType() != "session" {
-			newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
+			err := newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
+			if err != nil {
+				s.Logger.Error("Failed to reject server conn", "err", err)
+			}
 			continue
 		}
 
 		channel, requests, err := newChannel.Accept()
 		if err != nil {
+			s.Logger.Error("Failed to accept new conn", "err", err)
 			continue
 		}
 

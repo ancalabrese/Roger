@@ -12,8 +12,7 @@ import (
 	"time"
 
 	"github.com/ancalabrese/over/ssh"
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
+	"github.com/ancalabrese/over/web"
 )
 
 func main() {
@@ -21,23 +20,7 @@ func main() {
 	// ctx is the main context, keeps the app running.
 	ctx, cancel := context.WithCancel(context.Background())
 
-	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
-	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
-
-	r.Post("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("here is your url"))
-	})
-
-	webSrv := &http.Server{
-		Addr:         ":3000",
-		Handler:      r,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 10 * time.Second,
-	}
-
+	webSrv := web.NewServer("", "8080")
 	sshServer := ssh.New(":22", l)
 
 	// Start web server
