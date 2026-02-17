@@ -8,24 +8,28 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
+	"strings"
 	"sync"
 
+	"github.com/ancalabrese/over/bridge"
 	"golang.org/x/crypto/ssh"
 )
 
 type Server struct {
-	Addr   string
-	Logger *slog.Logger
-
-	mu       sync.Mutex
-	listener net.Listener
+	Addr        string
+	dataTunnel  *bridge.Tunnel
+	logger      *slog.Logger
+	copyHandler *SSHHandler
+	mu          sync.Mutex
+	listener    net.Listener
 }
 
-func New(addr string, l *slog.Logger) *Server {
+func New(addr string, t *bridge.Tunnel, l *slog.Logger) *Server {
 	return &Server{
-		Addr:   addr,
-		Logger: l,
+		Addr:        addr,
+		dataTunnel:  t,
+		copyHandler: &SSHHandler{l: l},
+		logger:      l,
 	}
 }
 
@@ -52,7 +56,7 @@ func (s *Server) ListenAndServe() error {
 	s.listener = ln
 	s.mu.Unlock()
 
-	s.Logger.Info("SSH server started", "addr", s.Addr)
+	s.logger.Info("SSH server started", "addr", s.Addr)
 
 	for {
 		nConn, err := ln.Accept()
@@ -60,10 +64,11 @@ func (s *Server) ListenAndServe() error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil // Normal shutdown
 			}
-			s.Logger.Error("Accept error", "err", err)
+			s.logger.Error("Accept error", "err", err)
 			continue
 		}
 
+		s.logger.Debug("New conn", "conn", nConn)
 		go s.handleConn(nConn, config)
 	}
 }
@@ -82,9 +87,8 @@ func (s *Server) handleConn(nConn net.Conn, config *ssh.ServerConfig) {
 	// Handshake
 	_, chans, reqs, err := ssh.NewServerConn(nConn, config)
 	if err != nil {
-		// Only log if it's not a disconnect during handshake
-		if !errors.Is(err, io.EOF) {
-			s.Logger.Error("Handshake failed", "err", err)
+		if !errors.Is(err, io.EOF) && !strings.Contains(err.Error(), "connection reset by peer") {
+			s.logger.Error("Handshake failed", "err", err)
 		}
 		return
 	}
@@ -94,33 +98,8 @@ func (s *Server) handleConn(nConn net.Conn, config *ssh.ServerConfig) {
 
 	// Handle channels
 	for newChannel := range chans {
-		if newChannel.ChannelType() != "session" {
-			err := newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
-			if err != nil {
-				s.Logger.Error("Failed to reject server conn", "err", err)
-			}
-			continue
-		}
-
-		channel, requests, err := newChannel.Accept()
-		if err != nil {
-			s.Logger.Error("Failed to accept new conn", "err", err)
-			continue
-		}
-
-		// Accept all exec/shell requests so the pipe works
-		go func(in <-chan *ssh.Request) {
-			for req := range in {
-				req.Reply(true, nil)
-			}
-		}(requests)
-
-		// Pipe the data
-		go func() {
-			defer channel.Close()
-			// Copy input to stdout (or file)
-			_, _ = io.Copy(os.Stdout, channel)
-		}()
+		s.logger.Debug("HERE")
+		s.copyHandler.HandleSSHCopy(newChannel)
 	}
 }
 

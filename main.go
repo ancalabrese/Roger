@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ancalabrese/over/bridge"
 	"github.com/ancalabrese/over/ssh"
 	"github.com/ancalabrese/over/web"
 )
@@ -18,17 +19,18 @@ import (
 func main() {
 	l := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	// ctx is the main context, keeps the app running.
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancelAppCtx := context.WithCancel(context.Background())
 
+	tunnel := bridge.NewTunnel()
 	webSrv := web.NewServer("", "8080")
-	sshServer := ssh.New(":22", l)
+	sshServer := ssh.New(":22", tunnel, l)
 
 	// Start web server
 	go func() {
 		l.Info("Starting HTTP server on :3000")
 		if err := webSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			l.Error("HTTP Server failed", "err", err)
-			cancel() // Kill app on failure
+			cancelAppCtx() // Kill app on failure
 		}
 	}()
 
@@ -36,7 +38,7 @@ func main() {
 	go func() {
 		if err := sshServer.ListenAndServe(); err != nil {
 			l.Error("SSH Server failed", "err", err)
-			cancel()
+			cancelAppCtx()
 		}
 	}()
 

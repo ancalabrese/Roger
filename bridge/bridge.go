@@ -3,10 +3,8 @@
 package bridge
 
 import (
-	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"sync"
 )
 
