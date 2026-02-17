@@ -28,7 +28,7 @@ func New(addr string, t *bridge.Tunnel, l *slog.Logger) *Server {
 	return &Server{
 		Addr:        addr,
 		dataTunnel:  t,
-		copyHandler: &SSHHandler{l: l},
+		copyHandler: NewSSHHandlerFunc(l, t),
 		logger:      l,
 	}
 }
@@ -96,9 +96,8 @@ func (s *Server) handleConn(nConn net.Conn, config *ssh.ServerConfig) {
 	// Discard global requests (keepalive, etc)
 	go ssh.DiscardRequests(reqs)
 
-	// Handle channels
+	// Handle separate channels
 	for newChannel := range chans {
-		s.logger.Debug("HERE")
 		s.copyHandler.HandleSSHCopy(newChannel)
 	}
 }

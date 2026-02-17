@@ -9,22 +9,25 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ancalabrese/over/bridge"
+	"github.com/ancalabrese/over/otp"
 	"golang.org/x/crypto/ssh"
 )
 
 type SSHHandler struct {
-	l *slog.Logger
+	l          *slog.Logger
+	dataTunnel *bridge.Tunnel
 }
 
-func NewSSHHandlerFunc(l *slog.Logger) *SSHHandler {
+func NewSSHHandlerFunc(l *slog.Logger, dataTunnel *bridge.Tunnel) *SSHHandler {
 	return &SSHHandler{
-		l: l,
+		dataTunnel: dataTunnel,
+		l:          l,
 	}
 }
 
 // HandleSSH handles the `send` cmd over SSH.
 func (sh *SSHHandler) HandleSSHCopy(sshChan ssh.NewChannel) error {
-	sh.l.Debug("HERE")
 	if sshChan.ChannelType() != "session" {
 		sshChan.Reject(ssh.UnknownChannelType, "unknown channel type")
 		return nil
@@ -60,7 +63,7 @@ func (sh *SSHHandler) HandleSSHCopy(sshChan ssh.NewChannel) error {
 				go sh.handleScp(channel)
 			case strings.HasPrefix(cmd, "send"):
 				req.Reply(true, nil)
-				go sh.handleSend(channel, cmd)
+				go sh.handleSend(channel, cmd, sh.dataTunnel)
 			default:
 				sh.l.Warn("Rejecting command", "cmd", cmd)
 				req.Reply(false, nil)
@@ -71,18 +74,28 @@ func (sh *SSHHandler) HandleSSHCopy(sshChan ssh.NewChannel) error {
 	return nil
 }
 
-func (sh *SSHHandler) handleSend(channel ssh.Channel, cmd string) {
+func (sh *SSHHandler) handleSend(channel ssh.Channel, cmd string, t *bridge.Tunnel) {
 	defer channel.Close()
 
-	// For now, just log the received data to confirm the pipe is working.
-	var buf strings.Builder
-	_, err := io.Copy(&buf, channel)
+	reqOTP := otp.GenerateOTP(4)
+	pipeWriter, err := t.RegisterDownloadRequest(reqOTP)
 	if err != nil {
-		sh.l.Error("Failed to read from channel", "err", err)
+		sh.l.Error("Registering download request failed", "err", err)
+		return
+	}
+	defer pipeWriter.Close()
+
+	link := fmt.Sprintf("http://localhost:8080/%s\n", reqOTP)
+	if _, err := io.WriteString(channel, link); err != nil {
+		sh.l.Error("Failed to write link to channel", "err", err)
 		return
 	}
 
-	sh.l.Info("Received data via send command", "data", buf.String())
+	sh.l.Info("Waiting for web client to connect...", "id", reqOTP)
+	if _, err := io.Copy(pipeWriter, channel); err != nil {
+		sh.l.Error("Failed during data bridge", "err", err)
+	}
+	sh.l.Info("Bridge connection closed.", "id", reqOTP)
 }
 
 func (sh *SSHHandler) handleScp(channel ssh.Channel) {
