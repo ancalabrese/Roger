@@ -22,12 +22,12 @@ func main() {
 	ctx, cancelAppCtx := context.WithCancel(context.Background())
 
 	tunnel := bridge.NewTunnel()
-	webSrv := web.NewServer("", "8080")
+	webSrv := web.NewServer("", "8080", tunnel, l)
 	sshServer := ssh.New(":22", tunnel, l)
 
 	// Start web server
 	go func() {
-		l.Info("Starting HTTP server on :3000")
+		l.Info("Starting HTTP server", "addr", webSrv.Addr)
 		if err := webSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			l.Error("HTTP Server failed", "err", err)
 			cancelAppCtx() // Kill app on failure

@@ -1,4 +1,4 @@
-module github.com/ancalabrese/over
+module github.com/ancalabrese/roger
 
 go 1.25.6
 
