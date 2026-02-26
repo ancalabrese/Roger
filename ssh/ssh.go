@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ancalabrese/over/bridge"
+	"github.com/ancalabrese/roger/bridge"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -20,8 +20,9 @@ type Server struct {
 	dataTunnel  *bridge.Tunnel
 	logger      *slog.Logger
 	copyHandler *SSHHandler
-	mu          sync.Mutex
-	listener    net.Listener
+
+	mu       sync.Mutex
+	listener net.Listener
 }
 
 func New(addr string, t *bridge.Tunnel, l *slog.Logger) *Server {

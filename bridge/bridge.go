@@ -10,7 +10,8 @@ import (
 
 // Tunnel manages the active pipes between SSH and HTTP.
 type Tunnel struct {
-	mu sync.Mutex // Guard access to pending map.
+	// mu guards access to pending map.
+	mu sync.Mutex
 	// pendingPipes is a map of ID to PipeReader.
 	pendingPipes map[string]*io.PipeReader
 }

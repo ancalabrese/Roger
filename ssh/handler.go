@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/ancalabrese/over/bridge"
-	"github.com/ancalabrese/over/otp"
+	"github.com/ancalabrese/roger/bridge"
+	"github.com/ancalabrese/roger/otp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -92,16 +92,20 @@ func (sh *SSHHandler) handleSend(channel ssh.Channel, cmd string, t *bridge.Tunn
 	}
 
 	sh.l.Info("Waiting for web client to connect...", "id", reqOTP)
+	io.WriteString(channel, "Waiting for client to dowload...\n")
+
 	if _, err := io.Copy(pipeWriter, channel); err != nil {
 		sh.l.Error("Failed during data bridge", "err", err)
+		return
 	}
+
 	sh.l.Info("Bridge connection closed.", "id", reqOTP)
+	io.WriteString(channel, "Done.\n")
 }
 
 func (sh *SSHHandler) handleScp(channel ssh.Channel) {
 	defer channel.Close()
 
-	// 1. Send initial null byte acknowledgement
 	if _, err := channel.Write([]byte{0}); err != nil {
 		sh.l.Error("Failed to send initial ack", "err", err)
 		return
@@ -109,7 +113,6 @@ func (sh *SSHHandler) handleScp(channel ssh.Channel) {
 
 	reader := bufio.NewReader(channel)
 	for {
-		// 2. Read SCP header line
 		header, err := reader.ReadString('\n')
 		if err != nil {
 			if err != io.EOF {
@@ -124,7 +127,6 @@ func (sh *SSHHandler) handleScp(channel ssh.Channel) {
 			return
 		}
 
-		// 3. Parse header: C<mode> <size> <filename>
 		var mode, size int64
 		var filename string
 		fmt.Sscanf(header, "C%o %d %s", &mode, &size, &filename)
@@ -136,7 +138,6 @@ func (sh *SSHHandler) handleScp(channel ssh.Channel) {
 		filename = filepath.Base(filename)
 		sh.l.Info("Receiving file via scp", "name", filename, "size", size)
 
-		// 4. Send second null byte acknowledgement
 		if _, err := channel.Write([]byte{0}); err != nil {
 			sh.l.Error("Failed to send second ack", "err", err)
 			return
@@ -147,7 +148,6 @@ func (sh *SSHHandler) handleScp(channel ssh.Channel) {
 			return
 		}
 
-		// 5. Create file and copy data
 		filePath := filepath.Join("uploads", filename)
 		file, err := os.Create(filePath)
 		if err != nil {
@@ -173,6 +173,5 @@ func (sh *SSHHandler) handleScp(channel ssh.Channel) {
 		}
 
 		sh.l.Info("File received successfully via scp", "name", filename)
-		return
 	}
 }
