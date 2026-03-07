@@ -40,7 +40,7 @@ func main() {
 	l.Debug("ports", "ssh", sshPort, "web", httpPort)
 	tunnel := bridge.NewTunnel()
 	webSrv := web.NewServer("", httpPort, tunnel, l)
-	sshServer := ssh.New("", sshPort, tunnel, l)
+	sshServer := ssh.New("", sshPort, httpPort, tunnel, l)
 
 	// Start web server
 	go func() {

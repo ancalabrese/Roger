@@ -11,17 +11,20 @@ import (
 
 	"github.com/ancalabrese/roger/bridge"
 	"github.com/ancalabrese/roger/otp"
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
 type SSHHandler struct {
 	l          *slog.Logger
 	dataTunnel *bridge.Tunnel
+	httpAddr   string
 }
 
-func NewSSHHandlerFunc(l *slog.Logger, dataTunnel *bridge.Tunnel) *SSHHandler {
+func NewSSHHandlerFunc(l *slog.Logger, dataTunnel *bridge.Tunnel, httpAddr string) *SSHHandler {
 	return &SSHHandler{
 		dataTunnel: dataTunnel,
+		httpAddr:   httpAddr,
 		l:          l,
 	}
 }
@@ -42,30 +45,40 @@ func (sh *SSHHandler) HandleSSHCopy(sshChan ssh.NewChannel) error {
 
 	go func(in <-chan *ssh.Request) {
 		for req := range in {
-			if req.Type != "exec" {
-				sh.l.Warn("Unsupported request, ignoring", "type", req.Type)
-				req.Reply(false, nil)
-				continue
-			}
-
-			var payload struct{ Command string }
-			if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
-				sh.l.Error("Failed to unmarshal exec payload", "err", err)
-				req.Reply(false, nil)
-				return
-			}
-			cmd := payload.Command
-			sh.l.Debug("new command", "cmd", cmd)
-
-			switch {
-			case strings.HasPrefix(cmd, "scp -t"):
+			switch req.Type {
+			case "env":
+				// Accept env requests but do nothing with them.
+				// Some clients wait for an ACK here.
 				req.Reply(true, nil)
-				go sh.handleScp(channel)
-			case strings.HasPrefix(cmd, "send"):
-				req.Reply(true, nil)
-				go sh.handleSend(channel, cmd, sh.dataTunnel)
+			case "subsystem":
+				var payload struct{ Name string }
+				if err := ssh.Unmarshal(req.Payload, &payload); err == nil && payload.Name == "sftp" {
+					req.Reply(true, nil)
+					go sh.handleSftp(channel)
+				} else {
+					sh.l.Warn("Unsupported subsystem", "name", payload.Name)
+					req.Reply(false, nil)
+				}
+			case "exec":
+				var payload struct{ Command string }
+				if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+					sh.l.Error("Failed to unmarshal exec payload", "err", err)
+					req.Reply(false, nil)
+					return
+				}
+				cmd := payload.Command
+				sh.l.Debug("New exec request", "command", cmd)
+
+				switch {
+				case strings.HasPrefix(cmd, "scp -t"):
+					req.Reply(true, nil)
+					go sh.handleScp(channel)
+				default:
+					sh.l.Warn("Rejecting command", "cmd", cmd)
+					req.Reply(false, nil)
+				}
 			default:
-				sh.l.Warn("Rejecting command", "cmd", cmd)
+				sh.l.Warn("Unsupported request type", "type", req.Type)
 				req.Reply(false, nil)
 			}
 		}
@@ -74,38 +87,22 @@ func (sh *SSHHandler) HandleSSHCopy(sshChan ssh.NewChannel) error {
 	return nil
 }
 
-func (sh *SSHHandler) handleSend(channel ssh.Channel, cmd string, t *bridge.Tunnel) {
+func (sh *SSHHandler) handleSftp(channel ssh.Channel) {
 	defer channel.Close()
 
-	reqOTP := otp.GenerateOTP(4)
-	pipeWriter, err := t.RegisterDownloadRequest(reqOTP)
-	if err != nil {
-		sh.l.Error("Registering download request failed", "err", err)
-		return
+	// NewRequestServer returns an sftp server based on the provided channel and
+	// handlers.
+	// We're only interested in the FilePut (upload) part for now.
+	handler := &sftpHandler{sh: sh, channel: channel}
+	server := sftp.NewRequestServer(channel, sftp.Handlers{
+		FileGet:  handler,
+		FilePut:  handler,
+		FileCmd:  handler,
+		FileList: handler,
+	})
+	if err := server.Serve(); err != nil && err != io.EOF {
+		sh.l.Error("sftp server completed with error", "err", err)
 	}
-	defer pipeWriter.Close()
-
-	hn, err := os.Hostname()
-	if err != nil {
-		sh.l.Error("Failed to get hostname. Defaulting to localhost", "err", err)
-		hn = "localhost"
-	}
-	link := fmt.Sprintf("http://%s.local:8080/%s\n", hn, reqOTP)
-	if _, err := io.WriteString(channel, link); err != nil {
-		sh.l.Error("Failed to write link to channel", "err", err)
-		return
-	}
-
-	sh.l.Info("Waiting for web client to connect...", "id", reqOTP)
-	io.WriteString(channel, "Waiting for client to dowload...\n")
-
-	if _, err := io.Copy(pipeWriter, channel); err != nil {
-		sh.l.Error("Failed during data bridge", "err", err)
-		return
-	}
-
-	sh.l.Info("Bridge connection closed.", "id", reqOTP)
-	io.WriteString(channel, "Done.\n")
 }
 
 func (sh *SSHHandler) handleScp(channel ssh.Channel) {
@@ -126,7 +123,20 @@ func (sh *SSHHandler) handleScp(channel ssh.Channel) {
 			return
 		}
 		header = strings.TrimSpace(header)
+		if header == "" {
+			continue
+		}
 
+		// Operation that we don't support, but we don't want the client to hang.
+		// E: End of Directory
+		// T: Timestamp
+		if header[0] == 'E' || header[0] == 'T' {
+			// Ack to the client but do no action
+			channel.Write([]byte{0})
+			continue
+		}
+
+		// C hader is file copy
 		if !strings.HasPrefix(header, "C") {
 			sh.l.Warn("Unsupported scp command", "header", header)
 			return
@@ -134,49 +144,51 @@ func (sh *SSHHandler) handleScp(channel ssh.Channel) {
 
 		var mode, size int64
 		var filename string
-		fmt.Sscanf(header, "C%o %d %s", &mode, &size, &filename)
-		if filename == "" {
-			sh.l.Error("Failed to parse scp header", "header", header)
+		if _, err := fmt.Sscanf(header, "C%o %d %s", &mode, &size, &filename); err != nil {
+			sh.l.Error("Failed to parse scp header", "header", header, "err", err)
 			return
 		}
 
 		filename = filepath.Base(filename)
-		sh.l.Info("Receiving file via scp", "name", filename, "size", size)
+		sh.l.Info("Bridging file via scp", "name", filename, "size", size)
 
+		reqOTP := otp.GenerateOTP(4)
+		pipeWriter, err := sh.dataTunnel.RegisterDownloadRequest(reqOTP)
+		if err != nil {
+			sh.l.Error("Registering download request failed", "err", err)
+			return
+		}
+
+		link := fmt.Sprintf("\nDownload %s (size: %s) at: http://%s/%s\n\n", filename, size, sh.httpAddr, reqOTP)
+		channel.Stderr().Write([]byte(link))
+
+		// Ack file header
 		if _, err := channel.Write([]byte{0}); err != nil {
-			sh.l.Error("Failed to send second ack", "err", err)
+			sh.l.Error("Failed to send header ack", "err", err)
+			pipeWriter.Close()
 			return
 		}
 
-		if err := os.MkdirAll("uploads", 0755); err != nil {
-			sh.l.Error("Failed to create uploads directory", "err", err)
+		// Copy data to bridge
+		if _, err := io.CopyN(pipeWriter, reader, size); err != nil {
+			sh.l.Error("Failed during data bridge", "err", err)
+			pipeWriter.Close()
+			return
+		}
+		pipeWriter.Close()
+
+		// Read trailing null byte from scp protocol
+		if _, err := reader.ReadByte(); err != nil {
+			sh.l.Error("Failed to read trailing null byte", "err", err)
 			return
 		}
 
-		filePath := filepath.Join("uploads", filename)
-		file, err := os.Create(filePath)
-		if err != nil {
-			sh.l.Error("Failed to create file", "path", filePath, "err", err)
-			return
-		}
-		defer file.Close()
-
-		n, err := io.CopyN(file, reader, size)
-		if err != nil {
-			sh.l.Error("Failed to write file content", "err", err)
-			return
-		}
-		if n != size {
-			sh.l.Error("File size mismatch", "expected", size, "got", n)
-			return
-		}
-
-		// 6. Send final null byte confirmation
+		// Final ack for this file
 		if _, err := channel.Write([]byte{0}); err != nil {
 			sh.l.Error("Failed to send final ack", "err", err)
 			return
 		}
 
-		sh.l.Info("File received successfully via scp", "name", filename)
+		sh.l.Info("File bridged successfully via scp", "name", filename)
 	}
 }

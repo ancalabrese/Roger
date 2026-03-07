@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -57,6 +58,8 @@ func NewServer(addr string, port string, t *bridge.Tunnel, l *slog.Logger) *http
 			rc: controller,
 			t:  idleChunkTimeout,
 		}
+
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", id))
 
 		n, err := io.Copy(writer, rc)
 		if err != nil {
