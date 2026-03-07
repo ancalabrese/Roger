@@ -85,7 +85,12 @@ func (sh *SSHHandler) handleSend(channel ssh.Channel, cmd string, t *bridge.Tunn
 	}
 	defer pipeWriter.Close()
 
-	link := fmt.Sprintf("http://localhost:8080/%s\n", reqOTP)
+	hn, err := os.Hostname()
+	if err != nil {
+		sh.l.Error("Failed to get hostname. Defaulting to localhost", "err", err)
+		hn = "localhost"
+	}
+	link := fmt.Sprintf("http://%s.local:8080/%s\n", hn, reqOTP)
 	if _, err := io.WriteString(channel, link); err != nil {
 		sh.l.Error("Failed to write link to channel", "err", err)
 		return
