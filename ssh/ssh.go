@@ -25,9 +25,10 @@ type Server struct {
 	listener net.Listener
 }
 
-func New(addr string, t *bridge.Tunnel, l *slog.Logger) *Server {
+func New(addr string, port string, t *bridge.Tunnel, l *slog.Logger) *Server {
+
 	return &Server{
-		Addr:        addr,
+		Addr:        addr + ":" + port,
 		dataTunnel:  t,
 		copyHandler: NewSSHHandlerFunc(l, t),
 		logger:      l,

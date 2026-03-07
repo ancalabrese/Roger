@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,14 +18,29 @@ import (
 	"github.com/ancalabrese/roger/web"
 )
 
+var sshPort, httpPort string
+
+func init() {
+	flag.StringVar(&sshPort, "p", "22", "The port that the SSH server will listen on.")
+	flag.StringVar(&httpPort, "w", "8080", "The port that the WEB server will listen on.")
+	flag.Parse()
+
+	if strings.HasPrefix(sshPort, ":") {
+		sshPort = sshPort[1:]
+	}
+	if strings.HasPrefix(httpPort, ":") {
+		httpPort = httpPort[1:]
+	}
+}
+
 func main() {
 	l := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	// ctx is the main context, keeps the app running.
 	ctx, cancelAppCtx := context.WithCancel(context.Background())
-
+	l.Debug("ports", "ssh", sshPort, "web", httpPort)
 	tunnel := bridge.NewTunnel()
-	webSrv := web.NewServer("", "8080", tunnel, l)
-	sshServer := ssh.New(":22", tunnel, l)
+	webSrv := web.NewServer("", httpPort, tunnel, l)
+	sshServer := ssh.New("", sshPort, tunnel, l)
 
 	// Start web server
 	go func() {
