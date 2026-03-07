@@ -4,8 +4,6 @@ import (
 	"io"
 	"os"
 	"time"
-
-	"github.com/ancalabrese/roger/ssh/filesystem"
 )
 
 // PhantomFolder implements the os.FileInfo interface.
@@ -32,6 +30,6 @@ func (f *SFTPLister) ListAt(ls []os.FileInfo, off int64) (int, error) {
 	}
 
 	// Return a fake directory info for the destination
-	ls[0] = &filesystem.PhantomFolder{FileName: f.Name}
+	ls[0] = &PhantomFolder{FileName: f.Name}
 	return 1, nil
 }
